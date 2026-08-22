@@ -1,9 +1,15 @@
+# GEMINI_API_KEY, GEMINI_MODEL, WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID
+# and WHATSAPP_VERIFY_TOKEN are read from the environment (Replit Secrets),
+# never hardcoded here — see gemini_client.py / whatsapp_client.py.
 import hashlib
 import hmac
 import logging
 import os
 
 from flask import Flask, jsonify, request
+
+from gemini_client import generate_reply
+from whatsapp_client import extract_incoming_message, send_text_message
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -92,7 +98,16 @@ def webhook():
             return jsonify(status="rejected"), 403
 
         payload = request.get_json(silent=True) or {}
-        logger.info("webhook event received: %s", payload)
+        logger.info("webhook event received")
+
+        from_number, text = extract_incoming_message(payload)
+        if from_number and text:
+            try:
+                reply = generate_reply(text)
+                send_text_message(from_number, reply)
+            except Exception:
+                logger.warning("gemini/whatsapp reply pipeline failed", exc_info=True)
+
         return jsonify(status="received"), 200
     except Exception:
         logger.warning("webhook processing failed", exc_info=True)
