@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import os
 
@@ -7,6 +9,9 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+
+VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN")
+APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET")
 
 _db_client = None
 
@@ -48,14 +53,46 @@ def ready():
         return jsonify(status="starting"), 200
 
 
+def _signature_valid(payload_body: bytes, signature_header: str | None) -> bool:
+    """Verify Meta's X-Hub-Signature-256 header, when configured."""
+    if not APP_SECRET or not signature_header:
+        return True
+    try:
+        expected = "sha256=" + hmac.new(
+            APP_SECRET.encode(), payload_body, hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(expected, signature_header)
+    except Exception:
+        return False
+
+
 @app.route("/webhook", methods=["GET", "POST"])
 def webhook():
     if request.method == "GET":
-        return jsonify(status="ok"), 200
+        mode = request.args.get("hub.mode")
+        challenge = request.args.get("hub.challenge")
+
+        if mode is None and challenge is None:
+            # Plain probe from the orchestrator/load balancer, not a Meta
+            # verification handshake — always answer 200 here.
+            return jsonify(status="ok"), 200
+
+        token = request.args.get("hub.verify_token")
+        if mode == "subscribe" and VERIFY_TOKEN and token == VERIFY_TOKEN:
+            return challenge, 200
+
+        logger.warning("webhook verification rejected: mode=%s", mode)
+        return "Forbidden", 403
 
     try:
+        if not _signature_valid(
+            request.get_data(), request.headers.get("X-Hub-Signature-256")
+        ):
+            logger.warning("webhook signature mismatch")
+            return jsonify(status="rejected"), 403
+
         payload = request.get_json(silent=True) or {}
-        logger.info("webhook received: %s", payload)
+        logger.info("webhook event received: %s", payload)
         return jsonify(status="received"), 200
     except Exception:
         logger.warning("webhook processing failed", exc_info=True)
